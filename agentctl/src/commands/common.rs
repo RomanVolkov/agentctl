@@ -10,6 +10,9 @@ pub struct HarnessRender {
 
 pub fn parse_workspace(path: &std::path::Path) -> anyhow::Result<agentctl_core::Workspace> {
     let ws = agentctl_core::parse_workspace_file(path)?;
+    for name in agentctl_core::unresolved_env_vars(&ws) {
+        eprintln!("warning: ${{{name}}} is not set in the environment; it is written literally");
+    }
     Ok(agentctl_core::expand_workspace(&ws))
 }
 

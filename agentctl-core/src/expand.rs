@@ -92,9 +92,74 @@ fn expand_toml_value(value: &toml::Value) -> toml::Value {
     }
 }
 
+/// Lists `${NAME}` references in harness `extra` and MCP definitions whose variable is
+/// unset in the environment, so `expand_workspace` would leave them literal. Only the braced
+/// form is reported: a bare `$name` is usually shell syntax inside a hook command.
+pub fn unresolved_env_vars(original: &Workspace) -> Vec<String> {
+    fn scan(s: &str, out: &mut Vec<String>) {
+        let mut rest = s;
+        while let Some(start) = rest.find("${") {
+            let after = &rest[start + 2..];
+            let Some(close) = after.find('}') else { break };
+            let name = &after[..close];
+            if !name.is_empty() && !out.iter().any(|n| n == name) {
+                out.push(name.to_string());
+            }
+            rest = &after[close + 1..];
+        }
+    }
+    fn walk(v: &toml::Value, out: &mut Vec<String>) {
+        match v {
+            toml::Value::String(s) => scan(s, out),
+            toml::Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            toml::Value::Table(t) => t.values().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for skill in original.skills.values() {
+        if let Skill::Mcp {
+            command,
+            args,
+            env,
+            url,
+        } = skill
+        {
+            command.iter().for_each(|c| scan(c, &mut out));
+            args.iter().for_each(|a| scan(a, &mut out));
+            env.values().for_each(|e| scan(e, &mut out));
+            url.iter().for_each(|u| scan(u, &mut out));
+        }
+    }
+    for h in &original.harnesses {
+        if let Some(extra) = &h.extra {
+            walk(extra, &mut out);
+        }
+    }
+    out.retain(|n| std::env::var(n).is_err());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_only_unset_braced_vars_in_extra() {
+        let ws = crate::parse::parse_workspace_from_str(
+            r#"
+[global]
+model = "m"
+
+[[harnesses]]
+provider = "claude"
+config_path = "~/.claude"
+extra = { env = { A = "${AGENTCTL_TEST_UNSET_X}", B = "${HOME}", C = "$r/x" } }
+"#,
+        )
+        .unwrap();
+        assert_eq!(unresolved_env_vars(&ws), vec!["AGENTCTL_TEST_UNSET_X".to_string()]);
+    }
 
     #[test]
     fn expands_braced_env() {

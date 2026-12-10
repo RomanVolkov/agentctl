@@ -230,8 +230,7 @@ fn merge_existing_claude(dir: &std::path::Path, rendered: &mut RenderedOutput) {
                 serde_json::from_str(&existing_raw),
                 serde_json::from_str(&settings_file.content),
             ) {
-                let mut changed =
-                    merge_prefixed_permission_rules(&existing_obj, &mut rendered_obj, "mcp__");
+                merge_prefixed_permission_rules(&existing_obj, &mut rendered_obj, "mcp__");
 
                 for key in [
                     "enabledMcpjsonServers",
@@ -243,7 +242,6 @@ fn merge_existing_claude(dir: &std::path::Path, rendered: &mut RenderedOutput) {
                     if let Some(val) = existing_obj.get(key) {
                         if !rendered_obj.contains_key(key) {
                             rendered_obj.insert(key.to_string(), val.clone());
-                            changed = true;
                         }
                     }
                 }
@@ -259,19 +257,16 @@ fn merge_existing_claude(dir: &std::path::Path, rendered: &mut RenderedOutput) {
                             for (k, v) in existing_mcp {
                                 if !target_map.contains_key(k) {
                                     target_map.insert(k.clone(), v.clone());
-                                    changed = true;
                                 }
                             }
                         }
                     }
                 }
 
-                if changed {
-                    if let Ok(s) =
-                        serde_json::to_string_pretty(&serde_json::Value::Object(rendered_obj))
-                    {
-                        settings_file.content = format!("{s}\n");
-                    }
+                let mut rendered_val = serde_json::Value::Object(rendered_obj);
+                reorder_like(&serde_json::Value::Object(existing_obj), &mut rendered_val);
+                if let Ok(s) = serde_json::to_string_pretty(&rendered_val) {
+                    settings_file.content = format!("{s}\n");
                 }
             }
         }
@@ -320,6 +315,32 @@ fn merge_existing_claude(dir: &std::path::Path, rendered: &mut RenderedOutput) {
                 }
             }
         }
+    }
+}
+
+/// Reorders `target` so object keys follow the order of `existing` (recursively, and
+/// element-wise for arrays); keys absent from `existing` keep their relative order after
+/// the known ones. Keeps rewritten JSON files diff-minimal against what is on disk.
+pub(crate) fn reorder_like(existing: &serde_json::Value, target: &mut serde_json::Value) {
+    match (existing, target) {
+        (serde_json::Value::Object(e), serde_json::Value::Object(t)) => {
+            let mut old = std::mem::take(t);
+            for (k, ev) in e {
+                if let Some((k2, mut tv)) = old.shift_remove_entry(k) {
+                    reorder_like(ev, &mut tv);
+                    t.insert(k2, tv);
+                }
+            }
+            for (k, v) in old {
+                t.insert(k, v);
+            }
+        }
+        (serde_json::Value::Array(e), serde_json::Value::Array(t)) => {
+            for (ev, tv) in e.iter().zip(t.iter_mut()) {
+                reorder_like(ev, tv);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -482,4 +503,32 @@ fn skill_name(path: &std::path::Path) -> String {
     path.file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "skill".to_string())
+}
+
+#[cfg(test)]
+mod reorder_tests {
+    use super::reorder_like;
+    use serde_json::json;
+
+    #[test]
+    fn follows_existing_order_and_appends_new_keys() {
+        let existing = json!({"z": 1, "a": {"y": 1, "b": 2}, "arr": [{"q": 1, "c": 2}]});
+        let mut target =
+            json!({"new": 0, "a": {"b": 2, "y": 1, "n": 3}, "arr": [{"c": 2, "q": 1}], "z": 1});
+        reorder_like(&existing, &mut target);
+        let keys: Vec<_> = target.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["z", "a", "arr", "new"]);
+        let a: Vec<_> = target["a"].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(a, ["y", "b", "n"]);
+        let arr: Vec<_> = target["arr"][0].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(arr, ["q", "c"]);
+    }
+
+    #[test]
+    fn mismatched_shapes_are_left_alone() {
+        let existing = json!({"a": [1, 2]});
+        let mut target = json!({"a": {"x": 1}});
+        reorder_like(&existing, &mut target);
+        assert_eq!(target, json!({"a": {"x": 1}}));
+    }
 }

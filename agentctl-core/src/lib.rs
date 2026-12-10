@@ -5,7 +5,7 @@ pub mod parse;
 pub mod render;
 
 pub use error::Error;
-pub use expand::{expand_env, expand_workspace};
+pub use expand::{expand_env, expand_workspace, unresolved_env_vars};
 pub use model::{Guardrails, Harness, Provider, ResolvedHarness, Skill, Workspace};
 pub use parse::parse_workspace_file;
 pub use parse::parse_workspace_from_str;
